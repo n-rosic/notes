@@ -20,10 +20,12 @@ function loadNotes() {
 
 function App() {
   const [notes, setNotes] = useState(loadNotes);
+  const [isSaved, setIsSaved] = useState(false);
   const textareaRef = useRef(null);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
+    setIsSaved(true);
   }, [notes]);
 
   useEffect(() => {
@@ -38,21 +40,23 @@ function App() {
 
   return (
     <main className="note-page">
-      <header className="note-header">
-        <span className="saved-status">Saved locally</span>
-      </header>
-
       <section className="note-list" aria-label="Reminders and ideas">
         <div className="bullet-input">
           <div className="bullet-lines" aria-hidden="true">
             {Array.from({ length: lineCount }, (_, index) => (
-              <span className="bullet" key={index} />
+              <span
+                className={`bullet${isSaved ? " is-saved" : ""}`}
+                key={index}
+              />
             ))}
           </div>
           <textarea
             ref={textareaRef}
             value={notes}
-            onChange={(event) => setNotes(event.target.value)}
+            onChange={(event) => {
+              setIsSaved(false);
+              setNotes(event.target.value);
+            }}
             aria-label="Notes"
             rows={1}
             autoComplete="off"
