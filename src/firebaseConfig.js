@@ -3,7 +3,7 @@
 // the Firestore security rules in firestore.rules.
 export const firebaseConfig = {
   apiKey: "AIzaSyBKOMsyI1s74icBLMAuUqAYwD8KOFKIJtI",
-  authDomain: "n-rosic-notes.firebaseapp.com",
+  authDomain: "n-rosic-notes.web.app",
   projectId: "n-rosic-notes",
   storageBucket: "n-rosic-notes.firebasestorage.app",
   messagingSenderId: "890630603818",

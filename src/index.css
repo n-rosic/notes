@@ -42,6 +42,12 @@ body {
   line-height: var(--note-line-height);
 }
 
+.bullet-item.is-spacer {
+  display: block;
+  min-height: calc(var(--note-line-height) * 1em);
+  padding-block: 0;
+}
+
 /* Same height as one text row, so the dot centers on the first row. */
 .bullet-marker {
   display: flex;

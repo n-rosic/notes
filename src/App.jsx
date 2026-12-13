@@ -3,6 +3,9 @@ import { isConfigured } from "./firebase.js";
 import { useCloudSync } from "./useCloudSync.js";
 
 const STORAGE_KEY = "notes-bullets";
+const SPACER = "\u2063";
+
+const isSpacer = (text) => text === SPACER;
 
 function loadNotes() {
   try {
@@ -112,6 +115,13 @@ function App() {
 
     if (event.key === "Enter") {
       event.preventDefault();
+      if (value === "" && index > 0) {
+        const next = [...items];
+        next[index] = SPACER;
+        next.splice(index + 1, 0, "");
+        update(next, { index: index + 1, caret: 0 });
+        return;
+      }
       insertText(index, "\n");
       return;
     }
@@ -119,6 +129,12 @@ function App() {
     if (event.key === "Backspace" && collapsed && selectionStart === 0 && index > 0) {
       event.preventDefault();
       const previous = items[index - 1];
+      if (isSpacer(previous)) {
+        const next = [...items];
+        next.splice(index - 1, 1);
+        update(next, { index: index - 1, caret: 0 });
+        return;
+      }
       const next = [...items];
       next.splice(index - 1, 2, previous + value);
       update(next, { index: index - 1, caret: previous.length });
@@ -132,6 +148,12 @@ function App() {
       index < items.length - 1
     ) {
       event.preventDefault();
+      if (isSpacer(items[index + 1])) {
+        const next = [...items];
+        next.splice(index + 1, 1);
+        update(next, { index, caret: value.length });
+        return;
+      }
       const next = [...items];
       next.splice(index, 2, value + items[index + 1]);
       update(next, { index, caret: value.length });
@@ -140,7 +162,13 @@ function App() {
 
     if (event.key === "ArrowUp" && collapsed && selectionStart === 0 && index > 0) {
       event.preventDefault();
-      focusItem(index - 1, "end");
+      let previous = index - 1;
+      while (previous >= 0 && isSpacer(items[previous])) {
+        previous -= 1;
+      }
+      if (previous >= 0) {
+        focusItem(previous, "end");
+      }
       return;
     }
 
@@ -151,7 +179,13 @@ function App() {
       index < items.length - 1
     ) {
       event.preventDefault();
-      focusItem(index + 1, 0);
+      let next = index + 1;
+      while (next < items.length && isSpacer(items[next])) {
+        next += 1;
+      }
+      if (next < items.length) {
+        focusItem(next, 0);
+      }
     }
   };
 
@@ -180,33 +214,37 @@ function App() {
       )}
       <section className="note-list" aria-label="Reminders and ideas">
         {items.map((text, index) => (
-          <div className="bullet-item" key={index}>
-            <span className="bullet-marker" aria-hidden="true">
-              <span className={`bullet${bulletSaved ? " is-saved" : ""}`} />
-            </span>
-            <textarea
-              ref={(element) => {
-                inputRefs.current[index] = element;
-              }}
-              value={text}
-              onChange={(event) => {
-                const next = [...items];
-                next[index] = event.target.value.replace(/\r?\n/g, " ");
-                update(next);
-              }}
-              onKeyDown={(event) => handleKeyDown(event, index)}
-              onPaste={(event) => {
-                const pasted = event.clipboardData.getData("text");
-                if (/\r?\n/.test(pasted)) {
-                  event.preventDefault();
-                  insertText(index, pasted);
-                }
-              }}
-              aria-label={`Note ${index + 1}`}
-              rows={1}
-              autoComplete="off"
-            />
-          </div>
+          isSpacer(text) ? (
+            <div className="bullet-item is-spacer" key={index} aria-hidden="true" />
+          ) : (
+            <div className="bullet-item" key={index}>
+              <span className="bullet-marker" aria-hidden="true">
+                <span className={`bullet${bulletSaved ? " is-saved" : ""}`} />
+              </span>
+              <textarea
+                ref={(element) => {
+                  inputRefs.current[index] = element;
+                }}
+                value={text}
+                onChange={(event) => {
+                  const next = [...items];
+                  next[index] = event.target.value.replace(/\r?\n/g, " ");
+                  update(next);
+                }}
+                onKeyDown={(event) => handleKeyDown(event, index)}
+                onPaste={(event) => {
+                  const pasted = event.clipboardData.getData("text");
+                  if (/\r?\n/.test(pasted)) {
+                    event.preventDefault();
+                    insertText(index, pasted);
+                  }
+                }}
+                aria-label={`Note ${index + 1}`}
+                rows={1}
+                autoComplete="off"
+              />
+            </div>
+          )
         ))}
       </section>
     </main>
