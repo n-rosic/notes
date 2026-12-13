@@ -31,16 +31,22 @@ body {
   margin: 0 auto;
 }
 
-.bullet-input {
-  position: relative;
+.bullet-item {
+  --note-font-size: clamp(1.125rem, 2.5vw, 1.5rem);
+  --note-line-height: 1.5;
   display: grid;
   grid-template-columns: 1.25rem minmax(0, 1fr);
+  align-items: start;
+  padding-block: 0.375rem;
+  font-size: var(--note-font-size);
+  line-height: var(--note-line-height);
 }
 
-.bullet-lines {
-  display: grid;
-  grid-auto-rows: 3rem;
+/* Same height as one text row, so the dot centers on the first row. */
+.bullet-marker {
+  display: flex;
   align-items: center;
+  height: calc(var(--note-line-height) * 1em);
   pointer-events: none;
 }
 
@@ -57,11 +63,10 @@ body {
   background: #3b82f6;
 }
 
-.bullet-input textarea {
+.bullet-item textarea {
   display: block;
   width: 100%;
   min-width: 0;
-  min-height: 3rem;
   overflow: hidden;
   resize: none;
   border: 0;
@@ -69,13 +74,37 @@ body {
   background: transparent;
   color: #24231f;
   font: inherit;
-  font-size: clamp(1.125rem, 2.5vw, 1.5rem);
-  line-height: 3rem;
+  line-height: inherit;
   padding: 0;
 }
 
 @media (max-width: 600px) {
-  .bullet-input {
+  .bullet-item {
     grid-template-columns: 1.1rem minmax(0, 1fr);
+    --note-line-height: 1.4;
+    padding-block: 0.25rem;
   }
+}
+
+.sync-button {
+  position: fixed;
+  top: max(0.75rem, env(safe-area-inset-top));
+  right: max(0.75rem, env(safe-area-inset-right));
+  padding: 0.25rem 0.625rem;
+  border: 1px solid #dddad3;
+  border-radius: 999px;
+  background: #f8f7f4;
+  color: #6b6860;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.sync-button.is-synced {
+  color: #3b82f6;
+}
+
+.sync-button.is-error {
+  border-color: #f2b8b5;
+  color: #c0362c;
 }
