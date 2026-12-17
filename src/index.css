@@ -29,6 +29,7 @@ body {
 .note-list {
   max-width: 56rem;
   margin: 0 auto;
+  outline: 0;
 }
 
 .bullet-item {
@@ -69,19 +70,14 @@ body {
   background: #3b82f6;
 }
 
-.bullet-item textarea {
+.bullet-text {
   display: block;
   width: 100%;
   min-width: 0;
-  overflow: hidden;
-  resize: none;
-  border: 0;
+  min-height: calc(var(--note-line-height) * 1em);
   outline: 0;
-  background: transparent;
-  color: #24231f;
-  font: inherit;
-  line-height: inherit;
-  padding: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 600px) {

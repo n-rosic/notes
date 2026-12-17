@@ -7,6 +7,93 @@ const SPACER = "\u2063";
 
 const isSpacer = (text) => text === SPACER;
 
+function getCaretOffset(element, node, offset) {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  range.setEnd(node, offset);
+  return range.toString().length;
+}
+
+function setCaretOffset(element, offset) {
+  const range = document.createRange();
+  const selection = window.getSelection();
+  const textElement = element.querySelector(".bullet-text") ?? element;
+  const walker = document.createTreeWalker(textElement, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  let remaining = offset;
+
+  while (node) {
+    if (remaining <= node.textContent.length) {
+      range.setStart(node, remaining);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return;
+    }
+    remaining -= node.textContent.length;
+    node = walker.nextNode();
+  }
+
+  range.selectNodeContents(textElement);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function getTextPoint(element, offset) {
+  const textElement = element.querySelector(".bullet-text") ?? element;
+  const walker = document.createTreeWalker(textElement, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  let remaining = offset;
+
+  while (node) {
+    if (remaining <= node.textContent.length) {
+      return { node, offset: remaining };
+    }
+    remaining -= node.textContent.length;
+    node = walker.nextNode();
+  }
+
+  const range = document.createRange();
+  range.selectNodeContents(textElement);
+  range.collapse(false);
+  return { node: range.startContainer, offset: range.startOffset };
+}
+
+function setSelection(anchor, focus) {
+  const selection = window.getSelection();
+  if (!selection) {
+    return;
+  }
+
+  if (selection.setBaseAndExtent) {
+    selection.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+    return;
+  }
+
+  const range = document.createRange();
+  range.setStart(anchor.node, anchor.offset);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  selection.extend(focus.node, focus.offset);
+}
+
+function getCaretAtPoint(x, y) {
+  if (document.caretPositionFromPoint) {
+    const position = document.caretPositionFromPoint(x, y);
+    return position && { node: position.offsetNode, offset: position.offset };
+  }
+
+  const range = document.caretRangeFromPoint?.(x, y);
+  return range && { node: range.startContainer, offset: range.startOffset };
+}
+
+function getBulletItem(node) {
+  const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+  return element?.closest(".bullet-item:not(.is-spacer)");
+}
+
 function loadNotes() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
@@ -27,6 +114,9 @@ function App() {
   const [items, setItems] = useState(() => loadNotes().split("\n"));
   const [isSaved, setIsSaved] = useState(false);
   const inputRefs = useRef([]);
+  const listRef = useRef(null);
+  const dragAnchor = useRef(null);
+  const pendingSelection = useRef(null);
   const pendingFocus = useRef(null);
   const dirty = useRef(false); // local edits not yet uploaded
 
@@ -41,38 +131,43 @@ function App() {
 
   const cloud = useCloudSync({ text: items.join("\n"), applyRemote, dirty });
 
-  // Grow each bullet's textarea to fit its wrapped text.
-  useLayoutEffect(() => {
-    inputRefs.current.forEach((textarea) => {
-      if (textarea) {
-        textarea.style.height = "0";
-        textarea.style.height = `${textarea.scrollHeight}px`;
-      }
-    });
+  useEffect(() => {
+    const stopSelecting = () => {
+      dragAnchor.current = null;
+    };
+    window.addEventListener("pointerup", stopSelecting);
+    window.addEventListener("pointercancel", stopSelecting);
+    return () => {
+      window.removeEventListener("pointerup", stopSelecting);
+      window.removeEventListener("pointercancel", stopSelecting);
+    };
+  }, []);
 
+  useLayoutEffect(() => {
     if (pendingFocus.current) {
       const { index, caret } = pendingFocus.current;
       pendingFocus.current = null;
-      const textarea = inputRefs.current[index];
-      if (textarea) {
-        textarea.focus();
-        textarea.setSelectionRange(caret, caret);
+      const item = inputRefs.current[index];
+      if (item) {
+        listRef.current.focus();
+        setCaretOffset(item, caret);
+      }
+      return;
+    }
+
+    if (pendingSelection.current) {
+      const { anchorIndex, anchorOffset, focusIndex, focusOffset } = pendingSelection.current;
+      pendingSelection.current = null;
+      const anchorItem = inputRefs.current[anchorIndex];
+      const focusItem = inputRefs.current[focusIndex];
+      if (anchorItem && focusItem) {
+        setSelection(
+          getTextPoint(anchorItem, anchorOffset),
+          getTextPoint(focusItem, focusOffset),
+        );
       }
     }
   }, [items]);
-
-  // Re-fit heights when the window width changes wrapping.
-  useEffect(() => {
-    const refit = () =>
-      inputRefs.current.forEach((textarea) => {
-        if (textarea) {
-          textarea.style.height = "0";
-          textarea.style.height = `${textarea.scrollHeight}px`;
-        }
-      });
-    window.addEventListener("resize", refit);
-    return () => window.removeEventListener("resize", refit);
-  }, []);
 
   const update = (next, focus) => {
     setIsSaved(false);
@@ -84,19 +179,18 @@ function App() {
   };
 
   const focusItem = (index, caret) => {
-    const textarea = inputRefs.current[index];
-    if (textarea) {
-      textarea.focus();
-      const position = caret === "end" ? textarea.value.length : caret;
-      textarea.setSelectionRange(position, position);
+    const item = inputRefs.current[index];
+    if (item) {
+      listRef.current.focus();
+      const position = caret === "end" ? items[index].length : caret;
+      setCaretOffset(item, position);
     }
   };
 
-  const insertText = (index, text) => {
-    const textarea = inputRefs.current[index];
+  const insertText = (index, text, selectionStart, selectionEnd) => {
     const value = items[index];
-    const before = value.slice(0, textarea.selectionStart);
-    const after = value.slice(textarea.selectionEnd);
+    const before = value.slice(0, selectionStart);
+    const after = value.slice(selectionEnd);
     const parts = text.split(/\r?\n/);
     const lastIndex = index + parts.length - 1;
     const lastPart = parts[parts.length - 1];
@@ -108,12 +202,79 @@ function App() {
     );
   };
 
-  const handleKeyDown = (event, index) => {
-    const textarea = event.currentTarget;
-    const { selectionStart, selectionEnd, value } = textarea;
-    const collapsed = selectionStart === selectionEnd;
+  const deleteAcrossItems = (range) => {
+    const startItem = getBulletItem(range.startContainer);
+    const endItem = getBulletItem(range.endContainer);
+    if (!startItem || !endItem || startItem === endItem) {
+      return false;
+    }
+
+    const startIndex = Number(startItem.dataset.index);
+    const endIndex = Number(endItem.dataset.index);
+    const startOffset = getCaretOffset(startItem, range.startContainer, range.startOffset);
+    const endOffset = getCaretOffset(endItem, range.endContainer, range.endOffset);
+    const removesWholeBullets =
+      startOffset === 0 && endOffset === items[endIndex].length;
+
+    if (removesWholeBullets) {
+      const next = [...items.slice(0, startIndex), ...items.slice(endIndex + 1)];
+      if (next.length === 0) {
+        next.push("");
+      }
+      if (startIndex < next.length) {
+        // A bullet follows the deleted ones: put the caret at its start.
+        update(next, { index: startIndex, caret: 0 });
+      } else {
+        // The deleted bullets were at the end: put the caret at the end of the bullet before them.
+        const focusIndex = next.length - 1;
+        update(next, { index: focusIndex, caret: next[focusIndex].length });
+      }
+    } else {
+      const merged =
+        items[startIndex].slice(0, startOffset) + items[endIndex].slice(endOffset);
+      update(
+        [...items.slice(0, startIndex), merged, ...items.slice(endIndex + 1)],
+        { index: startIndex, caret: startOffset },
+      );
+    }
+    return true;
+  };
+
+  const handleKeyDown = (event) => {
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const anchor = selection?.anchorNode;
+    const anchorElement = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+    const item = anchorElement?.closest(".bullet-item:not(.is-spacer)");
+    if (!range || !item) {
+      return;
+    }
+
+    if (
+      !selection.isCollapsed &&
+      (event.key === "Backspace" || event.key === "Delete") &&
+      deleteAcrossItems(range)
+    ) {
+      event.preventDefault();
+      return;
+    }
+
+    const index = Number(item.dataset.index);
+    const value = items[index];
+    const selectionWithinItem =
+      item.contains(range.startContainer) && item.contains(range.endContainer);
+    const selectionStart = selectionWithinItem
+      ? getCaretOffset(item, range.startContainer, range.startOffset)
+      : 0;
+    const selectionEnd = selectionWithinItem
+      ? getCaretOffset(item, range.endContainer, range.endOffset)
+      : value.length;
+    const collapsed = selection.isCollapsed;
 
     if (event.key === "Enter") {
+      if (!selectionWithinItem) {
+        return;
+      }
       event.preventDefault();
       if (value === "" && index > 0) {
         const next = [...items];
@@ -122,7 +283,7 @@ function App() {
         update(next, { index: index + 1, caret: 0 });
         return;
       }
-      insertText(index, "\n");
+      insertText(index, "\n", selectionStart, selectionEnd);
       return;
     }
 
@@ -212,37 +373,117 @@ function App() {
           {syncLabel}
         </button>
       )}
-      <section className="note-list" aria-label="Reminders and ideas">
+      <section
+        ref={listRef}
+        className="note-list"
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-label="Reminders and ideas"
+        aria-multiline="true"
+        onPointerDown={(event) => {
+          if (event.button !== 0) {
+            return;
+          }
+          const caret = getCaretAtPoint(event.clientX, event.clientY);
+          if (caret && listRef.current.contains(caret.node)) {
+            dragAnchor.current = caret;
+          }
+        }}
+        onPointerMove={(event) => {
+          const anchor = dragAnchor.current;
+          if (!anchor || !(event.buttons & 1)) {
+            return;
+          }
+          const caret = getCaretAtPoint(event.clientX, event.clientY);
+          const selection = window.getSelection();
+          if (caret && selection && listRef.current.contains(caret.node)) {
+            setSelection(anchor, caret);
+          }
+        }}
+        onKeyDown={handleKeyDown}
+        onBeforeInput={(event) => {
+          if (!event.nativeEvent.inputType?.startsWith("delete")) {
+            return;
+          }
+          const selection = window.getSelection();
+          if (selection?.rangeCount && !selection.isCollapsed) {
+            const range = selection.getRangeAt(0);
+            if (deleteAcrossItems(range)) {
+              event.preventDefault();
+            }
+          }
+        }}
+        onInput={() => {
+          const next = Array.from(listRef.current.children).map((item) =>
+            item.classList.contains("is-spacer")
+              ? SPACER
+              : item.textContent.replace(/\r?\n/g, " "),
+          );
+          const selection = window.getSelection();
+          const anchorNode = selection?.anchorNode;
+          const focusNode = selection?.focusNode;
+          const anchorElement =
+            anchorNode?.nodeType === Node.ELEMENT_NODE ? anchorNode : anchorNode?.parentElement;
+          const focusElement =
+            focusNode?.nodeType === Node.ELEMENT_NODE ? focusNode : focusNode?.parentElement;
+          const anchorItem = anchorElement?.closest(".bullet-item:not(.is-spacer)");
+          const focusItem = focusElement?.closest(".bullet-item:not(.is-spacer)");
+          if (anchorItem && focusItem) {
+            pendingSelection.current = {
+              anchorIndex: Number(anchorItem.dataset.index),
+              anchorOffset: getCaretOffset(anchorItem, anchorNode, selection.anchorOffset),
+              focusIndex: Number(focusItem.dataset.index),
+              focusOffset: getCaretOffset(focusItem, focusNode, selection.focusOffset),
+            };
+          }
+          update(next);
+        }}
+        onPaste={(event) => {
+          const pasted = event.clipboardData.getData("text");
+          const selection = window.getSelection();
+          if (!selection?.rangeCount) {
+            return;
+          }
+          const range = selection.getRangeAt(0);
+          const anchor = selection.anchorNode;
+          const anchorElement =
+            anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+          const item = anchorElement?.closest(".bullet-item:not(.is-spacer)");
+          if (!item || !item.contains(range.startContainer) || !item.contains(range.endContainer)) {
+            return;
+          }
+          event.preventDefault();
+          const index = Number(item.dataset.index);
+          insertText(
+            index,
+            pasted,
+            getCaretOffset(item, range.startContainer, range.startOffset),
+            getCaretOffset(item, range.endContainer, range.endOffset),
+          );
+        }}
+      >
         {items.map((text, index) => (
           isSpacer(text) ? (
-            <div className="bullet-item is-spacer" key={index} aria-hidden="true" />
+            <div
+              className="bullet-item is-spacer"
+              key={index}
+              aria-hidden="true"
+              contentEditable={false}
+            />
           ) : (
-            <div className="bullet-item" key={index}>
-              <span className="bullet-marker" aria-hidden="true">
+            <div
+              className="bullet-item"
+              data-index={index}
+              key={index}
+              ref={(element) => {
+                inputRefs.current[index] = element;
+              }}
+            >
+              <span className="bullet-marker" aria-hidden="true" contentEditable={false}>
                 <span className={`bullet${bulletSaved ? " is-saved" : ""}`} />
               </span>
-              <textarea
-                ref={(element) => {
-                  inputRefs.current[index] = element;
-                }}
-                value={text}
-                onChange={(event) => {
-                  const next = [...items];
-                  next[index] = event.target.value.replace(/\r?\n/g, " ");
-                  update(next);
-                }}
-                onKeyDown={(event) => handleKeyDown(event, index)}
-                onPaste={(event) => {
-                  const pasted = event.clipboardData.getData("text");
-                  if (/\r?\n/.test(pasted)) {
-                    event.preventDefault();
-                    insertText(index, pasted);
-                  }
-                }}
-                aria-label={`Note ${index + 1}`}
-                rows={1}
-                autoComplete="off"
-              />
+              <div className="bullet-text">{text}</div>
             </div>
           )
         ))}
