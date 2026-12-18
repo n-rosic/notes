@@ -111,9 +111,6 @@ function getSelectionPoint() {
 
 const HISTORY_LIMIT = 200;
 const TYPING_GROUP_MS = 1000;
-const SWIPE_MIN_DISTANCE = 60;
-const SWIPE_MAX_DURATION = 600;
-const SWIPE_EDGE = 24; // ignore swipes from the screen edge (browser back/forward)
 
 function loadNotes() {
   try {
@@ -286,61 +283,6 @@ function App() {
     };
     list.addEventListener("beforeinput", onBeforeInput);
     return () => list.removeEventListener("beforeinput", onBeforeInput);
-  }, []);
-
-  // One-finger horizontal swipe: left = undo, right = redo.
-  useEffect(() => {
-    let start = null;
-    const onTouchStart = (event) => {
-      const touch = event.touches[0];
-      const selection = window.getSelection();
-      start =
-        event.touches.length === 1 &&
-        touch.clientX > SWIPE_EDGE &&
-        touch.clientX < window.innerWidth - SWIPE_EDGE &&
-        // Dragging a selection handle is not a swipe.
-        (!selection || selection.isCollapsed)
-          ? { x: touch.clientX, y: touch.clientY, time: Date.now() }
-          : null;
-    };
-    const onTouchMove = (event) => {
-      if (event.touches.length > 1) {
-        start = null;
-      }
-    };
-    const onTouchEnd = (event) => {
-      if (!start || event.touches.length > 0) {
-        start = null;
-        return;
-      }
-      const touch = event.changedTouches[0];
-      const dx = touch.clientX - start.x;
-      const dy = touch.clientY - start.y;
-      const quick = Date.now() - start.time < SWIPE_MAX_DURATION;
-      const selection = window.getSelection();
-      start = null;
-      if (
-        quick &&
-        Math.abs(dx) > SWIPE_MIN_DISTANCE &&
-        Math.abs(dx) > Math.abs(dy) * 2 &&
-        (!selection || selection.isCollapsed)
-      ) {
-        (dx < 0 ? undoRef : redoRef).current();
-      }
-    };
-    const onTouchCancel = () => {
-      start = null;
-    };
-    window.addEventListener("touchstart", onTouchStart, { passive: true });
-    window.addEventListener("touchmove", onTouchMove, { passive: true });
-    window.addEventListener("touchend", onTouchEnd);
-    window.addEventListener("touchcancel", onTouchCancel);
-    return () => {
-      window.removeEventListener("touchstart", onTouchStart);
-      window.removeEventListener("touchmove", onTouchMove);
-      window.removeEventListener("touchend", onTouchEnd);
-      window.removeEventListener("touchcancel", onTouchCancel);
-    };
   }, []);
 
   const focusItem = (index, caret) => {
@@ -668,6 +610,28 @@ function App() {
           )
         ))}
       </section>
+      <div className="history-buttons">
+        {[
+          ["Undo", undo, "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
+          ["Redo", redo, "m15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13"],
+        ].map(([label, action, path]) => (
+          <button
+            key={label}
+            type="button"
+            className="history-button"
+            aria-label={label}
+            title={label}
+            // Keep focus in the note so the keyboard and caret stay put.
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={action}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d={path} />
+            </svg>
+          </button>
+        ))}
+      </div>
       {toast && (
         <div className="history-toast" key={toast.id} role="status">
           {toast.message}
