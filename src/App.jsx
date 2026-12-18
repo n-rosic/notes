@@ -94,6 +94,27 @@ function getBulletItem(node) {
   return element?.closest(".bullet-item:not(.is-spacer)");
 }
 
+function getSelectionPoint() {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount) {
+    return null;
+  }
+  const item = getBulletItem(selection.focusNode);
+  if (!item) {
+    return null;
+  }
+  return {
+    index: Number(item.dataset.index),
+    caret: getCaretOffset(item, selection.focusNode, selection.focusOffset),
+  };
+}
+
+const HISTORY_LIMIT = 200;
+const TYPING_GROUP_MS = 1000;
+const SWIPE_MIN_DISTANCE = 60;
+const SWIPE_MAX_DURATION = 600;
+const SWIPE_EDGE = 24; // ignore swipes from the screen edge (browser back/forward)
+
 function loadNotes() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
@@ -119,6 +140,12 @@ function App() {
   const pendingSelection = useRef(null);
   const pendingFocus = useRef(null);
   const dirty = useRef(false); // local edits not yet uploaded
+  // Undo history. Each entry is a past state and the caret to restore with it.
+  const history = useRef({ undo: [], redo: [], lastKind: null, lastAt: 0, breakNext: false });
+  const beforeCaret = useRef(null); // caret just before the edit being recorded
+  const inputInfo = useRef(null); // what the pending native input is doing
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items.join("\n")));
@@ -126,7 +153,15 @@ function App() {
   }, [items]);
 
   const applyRemote = useCallback((text) => {
-    setItems((current) => (current.join("\n") === text ? current : text.split("\n")));
+    setItems((current) => {
+      if (current.join("\n") === text) {
+        return current;
+      }
+      // Undoing past a change from another device would silently revert it.
+      history.current.undo = [];
+      history.current.redo = [];
+      return text.split("\n");
+    });
   }, []);
 
   const cloud = useCloudSync({ text: items.join("\n"), applyRemote, dirty });
@@ -169,7 +204,25 @@ function App() {
     }
   }, [items]);
 
-  const update = (next, focus) => {
+  // `typing` ({ kind, wordBreak }) marks edits that come from typing, so a
+  // burst of keystrokes undoes as one step.
+  const update = (next, focus, typing) => {
+    const h = history.current;
+    const now = Date.now();
+    const coalesce =
+      typing && h.lastKind === typing.kind && now - h.lastAt < TYPING_GROUP_MS && !h.breakNext;
+    if (!coalesce) {
+      h.undo.push({ items, caret: beforeCaret.current ?? getSelectionPoint() });
+      if (h.undo.length > HISTORY_LIMIT) {
+        h.undo.shift();
+      }
+    }
+    h.redo = [];
+    h.lastKind = typing?.kind ?? null;
+    h.lastAt = now;
+    h.breakNext = Boolean(typing?.wordBreak);
+    beforeCaret.current = null;
+
     setIsSaved(false);
     dirty.current = true;
     if (focus) {
@@ -177,6 +230,118 @@ function App() {
     }
     setItems(next);
   };
+
+  const showToast = (message) => {
+    clearTimeout(toastTimer.current);
+    setToast({ message, id: Date.now() });
+    toastTimer.current = setTimeout(() => setToast(null), 900);
+  };
+
+  const restore = (from, to, label) => {
+    const h = history.current;
+    const entry = h[from].pop();
+    if (!entry) {
+      showToast(`Nothing to ${label.toLowerCase()}`);
+      return;
+    }
+    h[to].push({ items, caret: getSelectionPoint() });
+    h.lastKind = null;
+    beforeCaret.current = null;
+
+    // Only move the caret if the note is being edited; focusing it on mobile
+    // would pop up the keyboard.
+    if (entry.caret && document.activeElement === listRef.current) {
+      const index = Math.min(entry.caret.index, entry.items.length - 1);
+      pendingFocus.current = { index, caret: Math.min(entry.caret.caret, entry.items[index].length) };
+    }
+    setIsSaved(false);
+    dirty.current = true;
+    setItems(entry.items);
+    showToast(label);
+  };
+
+  const undo = () => restore("undo", "redo", "Undo");
+  const redo = () => restore("redo", "undo", "Redo");
+  const undoRef = useRef(undo);
+  const redoRef = useRef(redo);
+  undoRef.current = undo;
+  redoRef.current = redo;
+
+  // Native beforeinput (React's onBeforeInput only covers text insertion):
+  // remember the caret before each edit, and route the OS undo/redo
+  // (iPad keyboard buttons, shake to undo) through our history.
+  useEffect(() => {
+    const list = listRef.current;
+    const onBeforeInput = (event) => {
+      if (event.inputType === "historyUndo" || event.inputType === "historyRedo") {
+        event.preventDefault();
+        (event.inputType === "historyUndo" ? undoRef : redoRef).current();
+        return;
+      }
+      beforeCaret.current = getSelectionPoint();
+      inputInfo.current = {
+        kind: event.inputType?.startsWith("delete") ? "delete" : "insert",
+        wordBreak: /\s/.test(event.data ?? ""),
+      };
+    };
+    list.addEventListener("beforeinput", onBeforeInput);
+    return () => list.removeEventListener("beforeinput", onBeforeInput);
+  }, []);
+
+  // One-finger horizontal swipe: left = undo, right = redo.
+  useEffect(() => {
+    let start = null;
+    const onTouchStart = (event) => {
+      const touch = event.touches[0];
+      const selection = window.getSelection();
+      start =
+        event.touches.length === 1 &&
+        touch.clientX > SWIPE_EDGE &&
+        touch.clientX < window.innerWidth - SWIPE_EDGE &&
+        // Dragging a selection handle is not a swipe.
+        (!selection || selection.isCollapsed)
+          ? { x: touch.clientX, y: touch.clientY, time: Date.now() }
+          : null;
+    };
+    const onTouchMove = (event) => {
+      if (event.touches.length > 1) {
+        start = null;
+      }
+    };
+    const onTouchEnd = (event) => {
+      if (!start || event.touches.length > 0) {
+        start = null;
+        return;
+      }
+      const touch = event.changedTouches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      const quick = Date.now() - start.time < SWIPE_MAX_DURATION;
+      const selection = window.getSelection();
+      start = null;
+      if (
+        quick &&
+        Math.abs(dx) > SWIPE_MIN_DISTANCE &&
+        Math.abs(dx) > Math.abs(dy) * 2 &&
+        (!selection || selection.isCollapsed)
+      ) {
+        (dx < 0 ? undoRef : redoRef).current();
+      }
+    };
+    const onTouchCancel = () => {
+      start = null;
+    };
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: true });
+    window.addEventListener("touchend", onTouchEnd);
+    window.addEventListener("touchcancel", onTouchCancel);
+    return () => {
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchCancel);
+    };
+  }, []);
 
   const focusItem = (index, caret) => {
     const item = inputRefs.current[index];
@@ -241,6 +406,20 @@ function App() {
   };
 
   const handleKeyDown = (event) => {
+    // Left over from a beforeinput that did not lead to an edit.
+    beforeCaret.current = null;
+
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && (key === "z" || key === "y")) {
+      event.preventDefault();
+      if (key === "y" || event.shiftKey) {
+        redo();
+      } else {
+        undo();
+      }
+      return;
+    }
+
     const selection = window.getSelection();
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
     const anchor = selection?.anchorNode;
@@ -440,7 +619,9 @@ function App() {
               focusOffset: getCaretOffset(focusItem, focusNode, selection.focusOffset),
             };
           }
-          update(next);
+          const typing = inputInfo.current ?? { kind: "insert" };
+          inputInfo.current = null;
+          update(next, undefined, typing);
         }}
         onPaste={(event) => {
           const pasted = event.clipboardData.getData("text");
@@ -487,6 +668,11 @@ function App() {
           )
         ))}
       </section>
+      {toast && (
+        <div className="history-toast" key={toast.id} role="status">
+          {toast.message}
+        </div>
+      )}
     </main>
   );
 }
