@@ -382,7 +382,9 @@ function App() {
         aria-label="Reminders and ideas"
         aria-multiline="true"
         onPointerDown={(event) => {
-          if (event.button !== 0) {
+          // Custom drag-selection is for mouse only; on touch it fights the
+          // native selection handles and prevents selecting across bullets.
+          if (event.pointerType !== "mouse" || event.button !== 0) {
             return;
           }
           const caret = getCaretAtPoint(event.clientX, event.clientY);
@@ -392,7 +394,7 @@ function App() {
         }}
         onPointerMove={(event) => {
           const anchor = dragAnchor.current;
-          if (!anchor || !(event.buttons & 1)) {
+          if (!anchor || event.pointerType !== "mouse" || !(event.buttons & 1)) {
             return;
           }
           const caret = getCaretAtPoint(event.clientX, event.clientY);
