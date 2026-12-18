@@ -49,24 +49,22 @@ body {
   padding-block: 0;
 }
 
-/* Same height as one text row, so the dot centers on the first row. */
-.bullet-marker {
-  display: flex;
-  align-items: center;
-  height: calc(var(--note-line-height) * 1em);
-  pointer-events: none;
-}
-
-.bullet {
+/* The dot is a pseudo-element, not a DOM node: non-editable nodes inside the
+   editable list block dragging the selection across bullets on mobile. */
+.bullet-item:not(.is-spacer)::before {
+  content: "";
   width: 0.375rem;
   height: 0.375rem;
-  border: 1px solid #000;
-  background: #000;
+  /* Center the dot on the first text row. */
+  margin-top: calc((var(--note-line-height) * 1em - 0.375rem) / 2);
   border-radius: 50%;
+  background: #000;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-.bullet.is-saved {
-  border-color: #3b82f6;
+.note-list.is-saved .bullet-item:not(.is-spacer)::before {
   background: #3b82f6;
 }
 

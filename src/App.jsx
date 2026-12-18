@@ -375,7 +375,7 @@ function App() {
       )}
       <section
         ref={listRef}
-        className="note-list"
+        className={`note-list${bulletSaved ? " is-saved" : ""}`}
         contentEditable
         suppressContentEditableWarning
         role="textbox"
@@ -418,9 +418,10 @@ function App() {
         }}
         onInput={() => {
           const next = Array.from(listRef.current.children).map((item) =>
-            item.classList.contains("is-spacer")
+            // A spacer stays a spacer until something is typed into it.
+            item.classList.contains("is-spacer") && item.textContent.replaceAll(SPACER, "") === ""
               ? SPACER
-              : item.textContent.replace(/\r?\n/g, " "),
+              : item.textContent.replaceAll(SPACER, "").replace(/\r?\n/g, " "),
           );
           const selection = window.getSelection();
           const anchorNode = selection?.anchorNode;
@@ -467,12 +468,11 @@ function App() {
       >
         {items.map((text, index) => (
           isSpacer(text) ? (
-            <div
-              className="bullet-item is-spacer"
-              key={index}
-              aria-hidden="true"
-              contentEditable={false}
-            />
+            // Editable (not contentEditable={false}) so mobile selection can
+            // be dragged across it.
+            <div className="bullet-item is-spacer" key={index} aria-hidden="true">
+              <br />
+            </div>
           ) : (
             <div
               className="bullet-item"
@@ -482,9 +482,6 @@ function App() {
                 inputRefs.current[index] = element;
               }}
             >
-              <span className="bullet-marker" aria-hidden="true" contentEditable={false}>
-                <span className={`bullet${bulletSaved ? " is-saved" : ""}`} />
-              </span>
               <div className="bullet-text">{text}</div>
             </div>
           )
