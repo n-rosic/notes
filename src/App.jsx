@@ -300,9 +300,8 @@ function App() {
     const after = value.slice(selectionEnd);
     const parts = text.split(/\r?\n/);
     const lastIndex = index + parts.length - 1;
-    const lastPart = parts[parts.length - 1];
     parts[0] = before + parts[0];
-    parts[parts.length - 1] = lastPart + after;
+    parts[parts.length - 1] += after;
     update(
       [...items.slice(0, index), ...parts, ...items.slice(index + 1)],
       { index: lastIndex, caret: parts[parts.length - 1].length - after.length },
