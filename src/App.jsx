@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { isConfigured } from "./firebase.js";
 import { useCloudSync } from "./useCloudSync.js";
 
@@ -117,6 +117,78 @@ function getTextPosition(list, node, offset) {
   return { index: Number(item.dataset.index), offset: getCaretOffset(item, node, offset) };
 }
 
+// Like getTextPosition, but resolves any point in the list (including spacer
+// lines and the list itself) to { index, offset } in the items array, where
+// index is the child's position. `edge` says which side of a spacer to use.
+function resolvePoint(list, node, offset, edge) {
+  const children = Array.from(list.children);
+  if (children.length === 0) {
+    return null;
+  }
+  if (node === list) {
+    if (offset < children.length) {
+      return { index: offset, offset: 0 };
+    }
+    const last = children.length - 1;
+    return { index: last, offset: textOf(children[last]).length };
+  }
+  const index = children.findIndex((child) => child.contains(node));
+  if (index === -1) {
+    return null;
+  }
+  const child = children[index];
+  if (child.classList.contains("is-spacer")) {
+    return { index, offset: edge === "start" ? 0 : SPACER.length };
+  }
+  return { index, offset: Math.min(getCaretOffset(child, node, offset), textOf(child).length) };
+}
+
+function textOf(child) {
+  return child.classList.contains("is-spacer") ? SPACER : child.textContent;
+}
+
+// The selection as item positions, or null if it is outside the list.
+function getSelectionRange(list) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  if (!list.contains(range.startContainer) || !list.contains(range.endContainer)) {
+    return null;
+  }
+  const start = resolvePoint(list, range.startContainer, range.startOffset, "start");
+  const end = resolvePoint(list, range.endContainer, range.endOffset, "end");
+  if (!start || !end) {
+    return null;
+  }
+  const startItem = getBulletItem(range.startContainer);
+  const endItem = getBulletItem(range.endContainer);
+  // Within one bullet's text the browser can edit natively without
+  // breaking the bullet structure.
+  const withinOneBullet = startItem && startItem === endItem;
+  return { start, end, withinOneBullet };
+}
+
+// True if the list's DOM no longer matches what React rendered.
+function isStructureBroken(list, items) {
+  const children = list.children;
+  // Stray text or <br> nodes left directly in the list also count.
+  if (children.length !== items.length || list.childNodes.length !== items.length) {
+    return true;
+  }
+  return Array.from(children).some((child, index) => {
+    const spacer = child.classList.contains("is-spacer");
+    if (spacer !== isSpacer(items[index])) {
+      return true;
+    }
+    return (
+      !spacer &&
+      (child.children.length !== 1 || !child.firstElementChild.classList.contains("bullet-text"))
+    );
+  });
+}
+
 function getSelectionPoint() {
   const selection = window.getSelection();
   if (!selection?.rangeCount) {
@@ -151,6 +223,26 @@ function loadNotes() {
   return "";
 }
 
+// Last line of defence: if the browser changed the list's DOM in a way that
+// makes React throw while updating it, drop the broken DOM and render the
+// list again from state instead of leaving a blank page.
+class ListBoundary extends Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error) {
+    console.error("Note list crashed, rebuilding it:", error);
+    this.props.onError(error);
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
 function App() {
   const [items, setItems] = useState(() => loadNotes().split("\n"));
   const [isSaved, setIsSaved] = useState(false);
@@ -166,6 +258,9 @@ function App() {
   const inputInfo = useRef(null); // what the pending native input is doing
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
+  // Bumped to make React rebuild the list from scratch when the browser has
+  // changed its DOM in a way React cannot reconcile.
+  const [listKey, setListKey] = useState(0);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items.join("\n")));
@@ -287,9 +382,52 @@ function App() {
   undoRef.current = undo;
   redoRef.current = redo;
 
+  // Replaces a selection that spans bullets (or touches spacers or the list
+  // itself) with `text`. Returns false if the browser can handle it natively.
+  const replaceSelection = (text) => {
+    const selection = getSelectionRange(listRef.current);
+    if (!selection || selection.withinOneBullet) {
+      return false;
+    }
+    const { start, end } = selection;
+    const removesWholeItems =
+      text === "" && start.offset === 0 && end.offset === items[end.index].length;
+    if (removesWholeItems) {
+      const next = [...items.slice(0, start.index), ...items.slice(end.index + 1)];
+      if (next.length === 0) {
+        next.push("");
+      }
+      const focusIndex = Math.min(start.index, next.length - 1);
+      update(next, {
+        index: focusIndex,
+        caret: start.index < next.length ? 0 : next[focusIndex].length,
+      });
+      return true;
+    }
+    const startText = isSpacer(items[start.index]) ? "" : items[start.index];
+    const endText = isSpacer(items[end.index]) ? "" : items[end.index];
+    const before = startText.slice(0, start.offset);
+    const after = endText.slice(isSpacer(items[end.index]) ? 0 : end.offset);
+    const parts = text.split(/\r?\n/);
+    parts[0] = before + parts[0];
+    parts[parts.length - 1] += after;
+    update(
+      [...items.slice(0, start.index), ...parts, ...items.slice(end.index + 1)],
+      {
+        index: start.index + parts.length - 1,
+        caret: parts[parts.length - 1].length - after.length,
+      },
+    );
+    return true;
+  };
+  const replaceSelectionRef = useRef(replaceSelection);
+  replaceSelectionRef.current = replaceSelection;
+
   // Native beforeinput (React's onBeforeInput only covers text insertion):
-  // remember the caret before each edit, and route the OS undo/redo
-  // (iPad keyboard buttons, shake to undo) through our history.
+  // remember the caret before each edit, route the OS undo/redo
+  // (iPad keyboard buttons, shake to undo) through our history, and take
+  // over edits of selections that span bullets, which the browser would do
+  // by deleting elements React owns (blanking the page).
   useEffect(() => {
     const list = listRef.current;
     const onBeforeInput = (event) => {
@@ -297,6 +435,21 @@ function App() {
         event.preventDefault();
         (event.inputType === "historyUndo" ? undoRef : redoRef).current();
         return;
+      }
+      const type = event.inputType ?? "";
+      const replacement = type.startsWith("delete")
+        ? ""
+        : type === "insertText" || type === "insertReplacementText"
+          ? event.data ?? event.dataTransfer?.getData("text/plain") ?? ""
+          : type === "insertParagraph" || type === "insertLineBreak"
+            ? "\n"
+            : null;
+      if (replacement !== null && event.cancelable) {
+        beforeCaret.current = getSelectionPoint();
+        if (replaceSelectionRef.current(replacement.replace(/\r/g, ""))) {
+          event.preventDefault();
+          return;
+        }
       }
       beforeCaret.current = getSelectionPoint();
       inputInfo.current = {
@@ -306,7 +459,7 @@ function App() {
     };
     list.addEventListener("beforeinput", onBeforeInput);
     return () => list.removeEventListener("beforeinput", onBeforeInput);
-  }, []);
+  }, [listKey]);
 
   const focusItem = (index, caret) => {
     const item = inputRefs.current[index];
@@ -331,44 +484,6 @@ function App() {
     );
   };
 
-  const deleteAcrossItems = (range) => {
-    const startItem = getBulletItem(range.startContainer);
-    const endItem = getBulletItem(range.endContainer);
-    if (!startItem || !endItem || startItem === endItem) {
-      return false;
-    }
-
-    const startIndex = Number(startItem.dataset.index);
-    const endIndex = Number(endItem.dataset.index);
-    const startOffset = getCaretOffset(startItem, range.startContainer, range.startOffset);
-    const endOffset = getCaretOffset(endItem, range.endContainer, range.endOffset);
-    const removesWholeBullets =
-      startOffset === 0 && endOffset === items[endIndex].length;
-
-    if (removesWholeBullets) {
-      const next = [...items.slice(0, startIndex), ...items.slice(endIndex + 1)];
-      if (next.length === 0) {
-        next.push("");
-      }
-      if (startIndex < next.length) {
-        // A bullet follows the deleted ones: put the caret at its start.
-        update(next, { index: startIndex, caret: 0 });
-      } else {
-        // The deleted bullets were at the end: put the caret at the end of the bullet before them.
-        const focusIndex = next.length - 1;
-        update(next, { index: focusIndex, caret: next[focusIndex].length });
-      }
-    } else {
-      const merged =
-        items[startIndex].slice(0, startOffset) + items[endIndex].slice(endOffset);
-      update(
-        [...items.slice(0, startIndex), merged, ...items.slice(endIndex + 1)],
-        { index: startIndex, caret: startOffset },
-      );
-    }
-    return true;
-  };
-
   const handleKeyDown = (event) => {
     // Left over from a beforeinput that did not lead to an edit.
     beforeCaret.current = null;
@@ -385,20 +500,20 @@ function App() {
     }
 
     const selection = window.getSelection();
+    if (
+      selection && !selection.isCollapsed &&
+      (event.key === "Backspace" || event.key === "Delete") &&
+      replaceSelection("")
+    ) {
+      event.preventDefault();
+      return;
+    }
+
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
     const anchor = selection?.anchorNode;
     const anchorElement = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
     const item = anchorElement?.closest(".bullet-item:not(.is-spacer)");
     if (!range || !item) {
-      return;
-    }
-
-    if (
-      !selection.isCollapsed &&
-      (event.key === "Backspace" || event.key === "Delete") &&
-      deleteAcrossItems(range)
-    ) {
-      event.preventDefault();
       return;
     }
 
@@ -516,6 +631,13 @@ function App() {
           {syncLabel}
         </button>
       )}
+      <ListBoundary
+        key={listKey}
+        onError={() => {
+          setListKey((key) => key + 1);
+          showToast("Recovered");
+        }}
+      >
       <section
         ref={listRef}
         className={`note-list${bulletSaved ? " is-saved" : ""}`}
@@ -547,19 +669,41 @@ function App() {
           }
         }}
         onKeyDown={handleKeyDown}
-        onBeforeInput={(event) => {
-          if (!event.nativeEvent.inputType?.startsWith("delete")) {
-            return;
-          }
+        onCut={(event) => {
           const selection = window.getSelection();
-          if (selection?.rangeCount && !selection.isCollapsed) {
-            const range = selection.getRangeAt(0);
-            if (deleteAcrossItems(range)) {
-              event.preventDefault();
-            }
+          const text = selection?.toString() ?? "";
+          if (replaceSelection("")) {
+            event.preventDefault();
+            event.clipboardData.setData("text/plain", text);
           }
         }}
         onInput={() => {
+          const list = listRef.current;
+          if (isStructureBroken(list, items)) {
+            // The browser removed or rearranged elements React owns; letting
+            // React reconcile them would crash and blank the page. Read the
+            // text that is left, then rebuild the list from scratch.
+            const next = Array.from(list.children).map((child) => {
+              const text = child.textContent.replaceAll(SPACER, "").replace(/\r?\n/g, " ");
+              return child.classList.contains("is-spacer") && text === "" ? SPACER : text;
+            });
+            if (next.length === 0) {
+              next.push("");
+            }
+            const selection = window.getSelection();
+            const caret = selection?.rangeCount
+              ? resolvePoint(list, selection.focusNode, selection.focusOffset, "start")
+              : null;
+            inputInfo.current = null;
+            setListKey((key) => key + 1);
+            update(
+              next,
+              caret && !isSpacer(next[caret.index])
+                ? { index: caret.index, caret: caret.offset }
+                : undefined,
+            );
+            return;
+          }
           const next = Array.from(listRef.current.children).map((item) =>
             // A spacer stays a spacer until something is typed into it.
             item.classList.contains("is-spacer") && item.textContent.replaceAll(SPACER, "") === ""
@@ -631,6 +775,7 @@ function App() {
           )
         ))}
       </section>
+      </ListBoundary>
       <div className="history-buttons">
         {[
           ["Undo", undo, "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11"],
