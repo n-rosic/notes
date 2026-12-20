@@ -143,8 +143,14 @@ body {
     position: fixed;
     top: max(0.75rem, env(safe-area-inset-top));
     left: max(0.75rem, env(safe-area-inset-left));
+    z-index: 1;
     display: flex;
     gap: 0.375rem;
+  }
+
+  /* Start the list below the fixed buttons so the first bullet isn't hidden. */
+  .note-page {
+    padding-top: calc(max(0.75rem, env(safe-area-inset-top)) + 2.25rem + 1rem);
   }
 }
 
