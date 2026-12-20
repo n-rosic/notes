@@ -94,6 +94,29 @@ function getBulletItem(node) {
   return element?.closest(".bullet-item:not(.is-spacer)");
 }
 
+// Turns a DOM selection point into { index, offset } in the bullets.
+// Mobile browsers can put the caret on the list itself (between bullets)
+// instead of inside a bullet's text, so that case is mapped too.
+function getTextPosition(list, node, offset) {
+  if (node === list) {
+    const children = list.children;
+    if (children.length === 0) {
+      return null;
+    }
+    const atEnd = offset > 0;
+    const item = children[atEnd ? Math.min(offset, children.length) - 1 : 0];
+    if (item.classList.contains("is-spacer")) {
+      return null;
+    }
+    return { index: Number(item.dataset.index), offset: atEnd ? item.textContent.length : 0 };
+  }
+  const item = getBulletItem(node);
+  if (!item || !list.contains(item)) {
+    return null;
+  }
+  return { index: Number(item.dataset.index), offset: getCaretOffset(item, node, offset) };
+}
+
 function getSelectionPoint() {
   const selection = window.getSelection();
   if (!selection?.rangeCount) {
@@ -294,16 +317,16 @@ function App() {
     }
   };
 
-  const insertText = (index, text, selectionStart, selectionEnd) => {
-    const value = items[index];
-    const before = value.slice(0, selectionStart);
-    const after = value.slice(selectionEnd);
+  // Replaces the text from (index, selectionStart) to (endIndex, selectionEnd).
+  const insertText = (index, text, selectionStart, selectionEnd, endIndex = index) => {
+    const before = items[index].slice(0, selectionStart);
+    const after = items[endIndex].slice(selectionEnd);
     const parts = text.split(/\r?\n/);
     const lastIndex = index + parts.length - 1;
     parts[0] = before + parts[0];
     parts[parts.length - 1] += after;
     update(
-      [...items.slice(0, index), ...parts, ...items.slice(index + 1)],
+      [...items.slice(0, index), ...parts, ...items.slice(endIndex + 1)],
       { index: lastIndex, caret: parts[parts.length - 1].length - after.length },
     );
   };
@@ -565,26 +588,25 @@ function App() {
           update(next, undefined, typing);
         }}
         onPaste={(event) => {
-          const pasted = event.clipboardData.getData("text");
           const selection = window.getSelection();
           if (!selection?.rangeCount) {
             return;
           }
           const range = selection.getRangeAt(0);
-          const anchor = selection.anchorNode;
-          const anchorElement =
-            anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
-          const item = anchorElement?.closest(".bullet-item:not(.is-spacer)");
-          if (!item || !item.contains(range.startContainer) || !item.contains(range.endContainer)) {
+          const start = getTextPosition(listRef.current, range.startContainer, range.startOffset);
+          const end = getTextPosition(listRef.current, range.endContainer, range.endOffset);
+          if (!start || !end) {
             return;
           }
+          // Always paste plain text ourselves: a native paste can drop rich
+          // HTML into the list and break the bullets.
           event.preventDefault();
-          const index = Number(item.dataset.index);
           insertText(
-            index,
-            pasted,
-            getCaretOffset(item, range.startContainer, range.startOffset),
-            getCaretOffset(item, range.endContainer, range.endOffset),
+            start.index,
+            event.clipboardData.getData("text/plain").replace(/\r/g, ""),
+            start.offset,
+            end.offset,
+            end.index,
           );
         }}
       >
