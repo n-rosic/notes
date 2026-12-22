@@ -423,6 +423,28 @@ function App() {
   const replaceSelectionRef = useRef(replaceSelection);
   replaceSelectionRef.current = replaceSelection;
 
+  // Backspace in an empty first bullet has nothing to merge into, so remove
+  // the bullet (and any spacer lines after it) instead of leaving it on top.
+  // Returns false if that does not apply.
+  const removeEmptyFirstBullet = () => {
+    const selection = window.getSelection();
+    const point = getSelectionPoint();
+    if (!selection?.isCollapsed || !point || point.index !== 0 || items[0] !== "") {
+      return false;
+    }
+    let first = 1;
+    while (first < items.length && isSpacer(items[first])) {
+      first += 1;
+    }
+    if (first >= items.length) {
+      return false;
+    }
+    update(items.slice(first), { index: 0, caret: 0 });
+    return true;
+  };
+  const removeEmptyFirstBulletRef = useRef(removeEmptyFirstBullet);
+  removeEmptyFirstBulletRef.current = removeEmptyFirstBullet;
+
   // Native beforeinput (React's onBeforeInput only covers text insertion):
   // remember the caret before each edit, route the OS undo/redo
   // (iPad keyboard buttons, shake to undo) through our history, and take
@@ -437,6 +459,14 @@ function App() {
         return;
       }
       const type = event.inputType ?? "";
+      if (
+        type === "deleteContentBackward" &&
+        event.cancelable &&
+        removeEmptyFirstBulletRef.current()
+      ) {
+        event.preventDefault();
+        return;
+      }
       const replacement = type.startsWith("delete")
         ? ""
         : type === "insertText" || type === "insertReplacementText"
@@ -542,6 +572,11 @@ function App() {
         return;
       }
       insertText(index, "\n", selectionStart, selectionEnd);
+      return;
+    }
+
+    if (event.key === "Backspace" && collapsed && index === 0 && removeEmptyFirstBullet()) {
+      event.preventDefault();
       return;
     }
 
