@@ -251,6 +251,7 @@ function App() {
   const dragAnchor = useRef(null);
   const pendingSelection = useRef(null);
   const pendingFocus = useRef(null);
+  const lastFocus = useRef(null); // where the caret was last put after an edit
   const dirty = useRef(false); // local edits not yet uploaded
   // Undo history. Each entry is a past state and the caret to restore with it.
   const history = useRef({ undo: [], redo: [], lastKind: null, lastAt: 0, breakNext: false });
@@ -297,6 +298,7 @@ function App() {
     if (pendingFocus.current) {
       const { index, caret } = pendingFocus.current;
       pendingFocus.current = null;
+      lastFocus.current = { index, caret };
       const item = inputRefs.current[index];
       if (item) {
         listRef.current.focus();
@@ -528,14 +530,41 @@ function App() {
   const pressEnter = () => {
     const selection = window.getSelection();
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    const item = range && getBulletItem(range.startContainer);
-    if (!item || !listRef.current.contains(item) || !item.contains(range.endContainer)) {
+    const list = listRef.current;
+    if (!range || !list.contains(range.startContainer)) {
+      return false;
+    }
+    let item = getBulletItem(range.startContainer);
+    if (!item && selection.isCollapsed) {
+      // Mobile Chrome can put the caret in an empty bullet on the list (or a
+      // spacer) next to it instead of inside it, so find that empty bullet.
+      const children = Array.from(list.children);
+      const at =
+        range.startContainer === list
+          ? range.startOffset
+          : children.findIndex((child) => child.contains(range.startContainer));
+      item = [children[at], children[at - 1], children[at + 1]].find(
+        (child) =>
+          child && !child.classList.contains("is-spacer") && items[Number(child.dataset.index)] === "",
+      );
+      if (!item && lastFocus.current && items[lastFocus.current.index] === "") {
+        item = inputRefs.current[lastFocus.current.index];
+      }
+      if (!item) {
+        return false;
+      }
+    }
+    if (!item || !list.contains(item)) {
       return false;
     }
     const index = Number(item.dataset.index);
     const value = items[index];
-    const selectionStart = getCaretOffset(item, range.startContainer, range.startOffset);
-    const selectionEnd = getCaretOffset(item, range.endContainer, range.endOffset);
+    const inside = item.contains(range.startContainer) && item.contains(range.endContainer);
+    if (!inside && value !== "") {
+      return false;
+    }
+    const selectionStart = inside ? getCaretOffset(item, range.startContainer, range.startOffset) : 0;
+    const selectionEnd = inside ? getCaretOffset(item, range.endContainer, range.endOffset) : 0;
     if (value === "" && index > 0) {
       const next = [...items];
       next[index] = SPACER;
@@ -584,6 +613,13 @@ function App() {
       return;
     }
 
+    if (event.key === "Enter") {
+      if (pressEnter()) {
+        event.preventDefault();
+      }
+      return;
+    }
+
     const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
     const anchor = selection?.anchorNode;
     const anchorElement = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
@@ -603,13 +639,6 @@ function App() {
       ? getCaretOffset(item, range.endContainer, range.endOffset)
       : value.length;
     const collapsed = selection.isCollapsed;
-
-    if (event.key === "Enter") {
-      if (pressEnter()) {
-        event.preventDefault();
-      }
-      return;
-    }
 
     if (event.key === "Backspace" && collapsed && index === 0 && removeEmptyFirstBullet()) {
       event.preventDefault();
@@ -718,6 +747,8 @@ function App() {
         aria-label="Reminders and ideas"
         aria-multiline="true"
         onPointerDown={(event) => {
+          // A tap moves the caret, so the last edit's caret no longer applies.
+          lastFocus.current = null;
           // Custom drag-selection is for mouse only; on touch it fights the
           // native selection handles and prevents selecting across bullets.
           if (event.pointerType !== "mouse" || event.button !== 0) {
