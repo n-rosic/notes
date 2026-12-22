@@ -480,6 +480,15 @@ function App() {
           event.preventDefault();
           return;
         }
+        // Mobile keyboards often send Enter only as beforeinput (no usable
+        // keydown), so split the bullet here too instead of natively.
+        if (
+          (type === "insertParagraph" || type === "insertLineBreak") &&
+          pressEnterRef.current()
+        ) {
+          event.preventDefault();
+          return;
+        }
       }
       beforeCaret.current = getSelectionPoint();
       inputInfo.current = {
@@ -513,6 +522,42 @@ function App() {
       { index: lastIndex, caret: parts[parts.length - 1].length - after.length },
     );
   };
+
+  // Enter inside one bullet: split it, or on an empty bullet make a break.
+  // Returns false if the selection is not within one bullet.
+  const pressEnter = () => {
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const item = range && getBulletItem(range.startContainer);
+    if (!item || !listRef.current.contains(item) || !item.contains(range.endContainer)) {
+      return false;
+    }
+    const index = Number(item.dataset.index);
+    const value = items[index];
+    const selectionStart = getCaretOffset(item, range.startContainer, range.startOffset);
+    const selectionEnd = getCaretOffset(item, range.endContainer, range.endOffset);
+    if (value === "" && index > 0) {
+      const next = [...items];
+      next[index] = SPACER;
+      // Between existing bullets the empty bullet just becomes the break,
+      // and the caret moves on to the bullet below it.
+      let below = index + 1;
+      while (below < items.length && isSpacer(items[below])) {
+        below += 1;
+      }
+      if (below < items.length) {
+        update(next, { index: below, caret: 0 });
+        return true;
+      }
+      next.splice(index + 1, 0, "");
+      update(next, { index: index + 1, caret: 0 });
+      return true;
+    }
+    insertText(index, "\n", selectionStart, selectionEnd);
+    return true;
+  };
+  const pressEnterRef = useRef(pressEnter);
+  pressEnterRef.current = pressEnter;
 
   const handleKeyDown = (event) => {
     // Left over from a beforeinput that did not lead to an edit.
@@ -560,18 +605,9 @@ function App() {
     const collapsed = selection.isCollapsed;
 
     if (event.key === "Enter") {
-      if (!selectionWithinItem) {
-        return;
+      if (pressEnter()) {
+        event.preventDefault();
       }
-      event.preventDefault();
-      if (value === "" && index > 0) {
-        const next = [...items];
-        next[index] = SPACER;
-        next.splice(index + 1, 0, "");
-        update(next, { index: index + 1, caret: 0 });
-        return;
-      }
-      insertText(index, "\n", selectionStart, selectionEnd);
       return;
     }
 
