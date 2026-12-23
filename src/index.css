@@ -16,13 +16,13 @@
 
 body {
   min-width: 320px;
-  min-height: 100vh;
   margin: 0;
 }
 
+/* No min-height: 100vh here: on mobile Chrome that is taller than the visible
+   screen, so a short list could be scrolled out of view. */
 .note-page {
   width: 100%;
-  min-height: 100vh;
   padding: clamp(1.5rem, 5vw, 4rem);
 }
 
